@@ -15,15 +15,27 @@ Both files are written to the folder you run from. `--edges-only` keeps only spe
 
 ## DJ-mix rip detection
 
-`find_mixes.py` tells you whether a track looks ripped out of a DJ mix instead of being a clean copy of the original song. A rip of the original has clean edges: beats stop at the ending, energy fades to silence, and there is a fade-in at the start. A track lifted from a mix bleeds into the next song: beats run right up to the last second, energy does not decay, and crossfade ramps appear at the boundaries.
+`find_mixes.py` tells you whether a track looks ripped out of a DJ mix instead of being a clean copy of the original song. A rip of the original ends cleanly: energy fades out, and nothing else is playing. A track lifted from a mix bleeds into the next song: the next track's events are audible at the boundary.
 
-For each file it scores the first and last `--window` seconds (default 2.0) on three signals — beat continuity, energy decay, and crossfade ramp — for a 0–8 score, and writes verdicts to `MixCheck.txt`:
+It checks the first and last `--window` seconds (default 5) of each file for four signals:
 
-| Verdict | Meaning |
-|---------|---------|
-| `from-mix` | Strong evidence the track bleeds into another song at an edge |
-| `standalone` | Clean edges — looks like the original song |
-| `uncertain` | Mixed signals (or beat tracking stumbled) — review by ear |
+| Signal | Why it works |
+|--------|--------------|
+| **onset burst** (≥1.8× average event density) | Two tracks playing at once = more onsets than usual. Drum breaks don't trigger this — percussion keeps the same density. |
+| **tempo shift** (≥4% vs global tempo) | A non-beat-matched blend changes tempo near the edge. Only trusted when the window has real energy — beat tracking on a silent fade-out tail returns garbage. |
+| **energy ramp** | The next (or previous) track fading over this one's tail. |
+| **full energy at the end** (≥80% of average, no fade-out) | Weak signal on its own — could be a drum break *or* a blend. |
+
+Verdicts are rule-based (no flat score):
+
+| Verdict | Rule |
+|---------|------|
+| `from-mix` (high) | Onset burst or tempo shift at either edge — alone is strong proof |
+| `from-mix` (medium) | Energy ramp at an edge without a fade |
+| `standalone` (high) | No evidence at all: clean fade at both edges |
+| `uncertain` | Only weak signals (e.g. full energy at the end) — review by ear |
+
+Results are written to `MixCheck.txt` with the exact evidence (measured ratios, tempos, slopes) behind every verdict, plus a summary count.
 
 ```powershell
 python find_mixes.py "E:/DLMusic/1Go Through"

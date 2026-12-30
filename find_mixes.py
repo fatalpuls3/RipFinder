@@ -1,22 +1,31 @@
 """
-find_mixes.py - detect whether mp3s look ripped from a DJ mix.
+find_mixes.py - detect whether mp3s look ripped from a DJ mix (v2).
 
-A rip of the ORIGINAL song has clean edges: beats stop at the song's ending,
-energy fades to silence, and there is a fade-in at the start. A track lifted
-out of a mix bleeds into the next song: beats run right up to the last second,
-energy does not decay, and crossfade ramps appear at the boundaries.
+A rip of the ORIGINAL song ends cleanly: energy fades out (or a final hit
+rings out), the intro fades in, and nothing else is playing. A track lifted
+out of a DJ mix bleeds into the next song: the next track's energy is
+audible at the boundary.
 
-For each file we score the first and last --window seconds (default 2.0) on
-three signals (max score 8):
-  * beat continuity  - beats still firing right up to the END edge
-  * energy decay     - energy at each edge close to the middle-of-file average
-  * crossfade ramp   - energy rising into the end edge / falling away from the start edge
+Why v2 beats the old beat-count score: DJ tracks often end on a drum break
+(kick drops out, snare/hat/clap run to the end), so "beats to the edge"
+fires on legit standalone tracks too. Drum breaks, however, keep the same
+tempo and don't add extra events. Blends do:
 
-Verdicts: from-mix / standalone / uncertain, written to MixCheck.txt.
+  * onset burst    - two tracks playing at once = more onsets than usual
+  * tempo shift    - a non-beat-matched blend changes tempo near the edge
+  * energy rise    - the next track fades in over this one's tail
+  * no fade-out    - music still at full energy when the file ends
+
+Verdicts are rule-based, not a flat total:
+  * from-mix (high)   - onset burst or tempo shift at either edge (alone is enough)
+  * from-mix (medium) - energy ramp at an edge (next/prev track fading over)
+  * standalone        - no evidence at all: clean fade at both edges
+  * uncertain         - only weak signals (e.g. full energy at the end, which
+                        could be a drum break OR a blend); review by ear
 
 Usage:
     python find_mixes.py "E:/DLMusic/1Go Through"
-    python find_mixes.py "E:/DLMusic/1Go Through" --window 3
+    python find_mixes.py "E:/DLMusic/1Go Through" --window 8
 """
 import argparse
 import traceback
@@ -26,92 +35,140 @@ import librosa
 import numpy as np
 
 
-def beat_times(y, sr):
-    try:
-        tempo, beats = librosa.beat.beat_track(y=y, sr=sr)
-        tempo = float(np.atleast_1d(tempo)[0])
-        return librosa.frames_to_time(beats, sr=sr), tempo
-    except Exception:
-        return np.array([]), 0.0
+BURST_WIN = 2.0    # seconds of audio used for the onset-burst check
+RAMP_WIN = 3.0     # seconds used for the energy-ramp check
+STILL_WIN = 1.5    # seconds used for the "still at full energy" check
+BURST_RATIO = 1.8  # edge onset density must be 1.8x the track's median
+TEMPO_SHIFT = 0.04 # local tempo must differ 4% from global
+STILL_RATIO = 0.8  # edge energy >= 80% of median counts as "no fade"
+RAMP_SLOPE = 0.15  # normalized energy slope per second for a ramp
 
 
-def edge_signals(rms, times, beats, tempo, dur, window, edge):
-    """Return (score, reasons) for one edge ('start' or 'end' of the file)."""
-    median = float(np.median(rms)) or 1.0
-    anchor = 0.0 if edge == "start" else dur
-    # tolerance for "beat still firing at the edge": a quarter of a beat, min 0.3s
-    tol = max(0.3, (60.0 / tempo) * 0.25) if tempo > 0 else 0.3
-
-    score = 0
-    reasons = []
-
-    # 1. beats running right up to the edge (end edge only - every track has beats at its start)
-    if edge == "end":
-        near = beats[np.abs(beats - anchor) < tol]
-        if len(near):
-            score += 2
-            reasons.append("beats run to the edge")
-
-    # 2. energy at the edge close to the middle-of-file average (no fade in/out)
-    edge_mask = np.abs(times - anchor) < 1.0
-    edge_rms = float(np.mean(rms[edge_mask])) if edge_mask.any() else 0.0
-    ratio = edge_rms / median
-    if ratio > 0.75:
-        score += 2
-        reasons.append(f"no energy decay at edge ({ratio:.0%} of average)")
-
-    # 3. crossfade ramp over the window
-    win_mask = np.abs(times - anchor) < window
-    if win_mask.sum() >= 8:
-        t = times[win_mask] - anchor
-        v = rms[win_mask] / median
-        slope = np.polyfit(t, v, 1)[0]  # per second, normalized
-        # at the end, energy climbing toward the edge = blending INTO the next track;
-        # at the start, energy already high and falling away = tail of a blend
-        if edge == "end" and slope > 0.15:
-            score += 1
-            reasons.append(f"energy rising into the edge (slope {slope:+.2f}/s)")
-        elif edge == "start" and slope < -0.15:
-            score += 1
-            reasons.append(f"energy falling away from the edge (slope {slope:+.2f}/s)")
-
-    return score, reasons
-
-
-def classify(path, window=2.0):
+def analyze(path, window=5.0):
     y, sr = librosa.load(str(path), sr=22050, mono=True)
     dur = len(y) / sr
-    if dur < window * 2 + 4:
+    if dur < window * 2 + 6:
         return "uncertain", ["file too short for edge analysis"], {}
 
     rms = librosa.feature.rms(y=y)[0]
     times = librosa.times_like(rms, sr=sr)
-    beats, tempo = beat_times(y, sr)
+    onsets = librosa.onset.onset_strength(y=y, sr=sr)
+    onset_times = librosa.times_like(onsets, sr=sr)
 
-    start_score, start_reasons = edge_signals(rms, times, beats, tempo, dur, window, "start")
-    end_score, end_reasons = edge_signals(rms, times, beats, tempo, dur, window, "end")
+    # global tempo from the whole track
+    try:
+        gtempo, _ = librosa.beat.beat_track(y=y, sr=sr)
+        gtempo = float(np.atleast_1d(gtempo)[0])
+    except Exception:
+        gtempo = 0.0
 
-    total = start_score + end_score  # max 8
-    if total >= 4:
-        verdict = "from-mix"
-    elif total <= 1:
-        verdict = "standalone"
+    # onset density per 1-second bin -> track-wide median (robust baseline)
+    edges = np.arange(0, dur + 1, 1.0)
+    idx = np.clip(np.digitize(onset_times, edges) - 1, 0, len(edges) - 2)
+    bin_sum = np.zeros(len(edges) - 1)
+    bin_cnt = np.zeros(len(edges) - 1)
+    np.add.at(bin_sum, idx, onsets)
+    np.add.at(bin_cnt, idx, 1)
+    dens = bin_sum / np.maximum(bin_cnt, 1)
+    base = float(np.median(dens[bin_cnt > 0])) or 1.0
+
+    median_rms = float(np.median(rms)) or 1.0
+
+    def local_tempo(t0, t1):
+        seg = y[int(t0 * sr):int(t1 * sr)]
+        if len(seg) < sr * 4:
+            return None
+        try:
+            t, _ = librosa.beat.beat_track(y=seg, sr=sr)
+            return float(np.atleast_1d(t)[0])
+        except Exception:
+            return None
+
+    def edge_evidence(t0, t1, edge, inward):
+        """Signals for one edge. `inward` is +1 at the end, -1 at the start."""
+        ev = []
+        still = False  # only meaningful at the end edge
+
+        # 1. onset burst - another track bleeding in
+        mask = (onset_times >= t0) & (onset_times <= t1)
+        local_dens = float(np.mean(onsets[mask])) if mask.any() else 0.0
+        if local_dens >= BURST_RATIO * base:
+            ev.append((f"onset burst at {edge} edge ({local_dens / base:.0%} of average "
+                       f"density - another track is bleeding in)", 3))
+
+        # 2. tempo shift - non-beat-matched blend. Only trust it when the
+        #    window has real energy: beat tracking on a quiet fade-out tail
+        #    returns garbage tempo and would fake a shift.
+        w_mask = np.abs(times - (t1 if inward > 0 else t0)) < window
+        w_rms = float(np.mean(rms[w_mask])) if w_mask.any() else 0.0
+        lt = local_tempo(t0, t1) if w_rms >= 0.5 * median_rms else None
+        if lt and gtempo > 0 and abs(lt - gtempo) / gtempo >= TEMPO_SHIFT:
+            ev.append((f"tempo shift at {edge} edge ({lt:.1f} vs {gtempo:.1f} bpm "
+                       f"- different track bleeding in)", 3))
+
+        # 3. still at full energy - no fade-out (END edge only: dance tracks
+        #    legitimately start at full energy, so a start-edge fade-in check
+        #    fires on every file and proves nothing)
+        if inward > 0:
+            e_mask = np.abs(times - t1) < STILL_WIN
+            e_rms = float(np.mean(rms[e_mask])) if e_mask.any() else 0.0
+            still = e_rms / median_rms >= STILL_RATIO
+            if still:
+                ev.append((f"still at full energy at end edge "
+                           f"({e_rms / median_rms:.0%} of average - no fade-out)", 1))
+
+        # 4. energy ramp - next/previous track fading over this one
+        r_mask = np.abs(times - (t1 if inward > 0 else t0)) < RAMP_WIN
+        if r_mask.sum() >= 8:
+            t = times[r_mask] - (t1 if inward > 0 else t0)
+            v = rms[r_mask] / median_rms
+            slope = np.polyfit(t, v, 1)[0]
+            if inward > 0 and slope > RAMP_SLOPE:
+                ev.append((f"energy rising into {edge} edge ({slope:+.2f}/s - "
+                           f"next track fading in)", 2))
+            elif inward < 0 and slope < -RAMP_SLOPE:
+                ev.append((f"energy falling away from {edge} edge ({slope:+.2f}/s - "
+                           f"tail of a blend)", 2))
+
+        return ev, still
+
+    end_ev, end_still = edge_evidence(max(0.0, dur - window), dur, "end", +1)
+    start_ev, start_still = edge_evidence(0.0, min(dur, window), "start", -1)
+
+    burst_or_shift = any(w >= 3 for _, w in end_ev + start_ev)
+    ramp = any(w >= 2 for _, w in end_ev + start_ev)
+    total = sum(w for _, w in end_ev + start_ev)
+
+    if burst_or_shift:
+        # another track's events or tempo at an edge - alone is strong proof
+        verdict, conf = "from-mix", "high"
+    elif ramp:
+        # energy rising/falling at an edge without a fade - blending signature
+        verdict, conf = "from-mix", "medium"
+    elif total == 0:
+        # clean fade at both edges, nothing else bleeding in
+        verdict, conf = "standalone", "high"
     else:
-        verdict = "uncertain"
+        # only weak evidence (e.g. full energy at the end - could be a drum
+        # break or a blend): needs a human ear
+        verdict, conf = "uncertain", ""
 
-    info = {"tempo": round(tempo, 1), "duration": round(dur, 1),
-            "start": start_reasons, "end": end_reasons, "score": total}
-    return verdict, start_reasons + end_reasons, info
+    info = {"tempo": round(gtempo, 1), "duration": round(dur, 1),
+            "evidence": end_ev + start_ev, "total": total}
+    return verdict, conf, info
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folder")
-    ap.add_argument("--window", type=float, default=2.0, help="edge window seconds (default 2)")
+    ap.add_argument("--window", type=float, default=5.0,
+                    help="edge analysis window in seconds (default 5)")
     args = ap.parse_args()
 
     files = sorted(Path(args.folder).glob("*.mp3"))  # top level only
     print(f"Found {len(files)} mp3 files")
+
+    counts = {"from-mix": 0, "standalone": 0, "uncertain": 0}
 
     with open("MixCheck.txt", "w", encoding="utf-8") as out:
         out.write(f"Mix/rip analysis of: {args.folder}\n\n")
@@ -119,21 +176,27 @@ def main():
         for i, f in enumerate(files, 1):
             print(f"[{i}/{len(files)}] {f.name}")
             try:
-                verdict, reasons, info = classify(f, args.window)
+                verdict, conf, info = analyze(f, args.window)
             except Exception:
                 traceback.print_exc()
                 out.write(f"{f.name}\n    (failed to analyze)\n\n")
                 continue
 
-            out.write(f"{f.name}  ->  {verdict}\n")
-            out.write(f"    tempo {info['tempo']} bpm, {info['duration']}s, score {info['score']}/8\n")
-            if reasons:
-                for r in reasons:
-                    out.write(f"    - {r}\n")
+            counts[verdict] += 1
+            label = f"{verdict} ({conf} confidence)" if conf else verdict
+            out.write(f"{f.name}  ->  {label}\n")
+            out.write(f"    tempo {info['tempo']} bpm, {info['duration']}s\n")
+            if info["evidence"]:
+                for text, w in info["evidence"]:
+                    out.write(f"    - {text} (+{w})\n")
             else:
-                out.write("    (clean edges - looks standalone)\n")
+                out.write("    (clean fade at both edges - looks standalone)\n")
             out.write("\n")
             out.flush()
+
+        out.write(f"Summary: {counts['from-mix']} from-mix, "
+                  f"{counts['standalone']} standalone, "
+                  f"{counts['uncertain']} uncertain\n")
 
     print("\nDone. See MixCheck.txt")
 
