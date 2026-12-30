@@ -17,12 +17,13 @@ Both files are written to the folder you run from. `--edges-only` keeps only spe
 
 `find_mixes.py` tells you whether a track looks ripped out of a DJ mix instead of being a clean copy of the original song. A rip of the original ends cleanly: energy fades out, and nothing else is playing. A track lifted from a mix bleeds into the next song: the next track's events are audible at the boundary.
 
-It checks the first and last `--window` seconds (default 5) of each file for four signals:
+It checks the first and last `--window` seconds (default 5) of each file for five signals:
 
 | Signal | Why it works |
 |--------|--------------|
 | **onset burst** (≥1.8× average event density) | Two tracks playing at once = more onsets than usual. Drum breaks don't trigger this — percussion keeps the same density. |
 | **tempo shift** (≥4% vs global tempo) | A non-beat-matched blend changes tempo near the edge. Only trusted when the window has real energy — beat tracking on a silent fade-out tail returns garbage. |
+| **harmonic shift** (edge chroma similarity <0.75 vs track body) | A blend into a different key changes the chord content at the edge. Not every blend shifts key (beat-matched harmonic mixes keep the same pitch classes), but when one does it's strong evidence. Threshold calibrated: same-track edges measure 0.95–1.0. |
 | **energy ramp** | The next (or previous) track fading over this one's tail. |
 | **full energy at the end** (≥80% of average, no fade-out) | Weak signal on its own — could be a drum break *or* a blend. |
 
@@ -31,7 +32,7 @@ Verdicts are rule-based (no flat score):
 | Verdict | Rule |
 |---------|------|
 | `from-mix` (high) | Onset burst or tempo shift at either edge — alone is strong proof |
-| `from-mix` (medium) | Energy ramp at an edge without a fade |
+| `from-mix` (medium) | Energy ramp or harmonic shift at an edge |
 | `standalone` (high) | No evidence at all: clean fade at both edges |
 | `uncertain` | Only weak signals (e.g. full energy at the end) — review by ear |
 

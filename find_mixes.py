@@ -13,12 +13,15 @@ tempo and don't add extra events. Blends do:
 
   * onset burst    - two tracks playing at once = more onsets than usual
   * tempo shift    - a non-beat-matched blend changes tempo near the edge
+  * harmonic shift - chord content at the edge differs from the track's body
+                     (a different key/track bleeding in; not every blend
+                     shifts key, but when it does it's strong evidence)
   * energy rise    - the next track fades in over this one's tail
   * no fade-out    - music still at full energy when the file ends
 
 Verdicts are rule-based, not a flat total:
   * from-mix (high)   - onset burst or tempo shift at either edge (alone is enough)
-  * from-mix (medium) - energy ramp at an edge (next/prev track fading over)
+  * from-mix (medium) - energy ramp or harmonic shift at an edge
   * standalone        - no evidence at all: clean fade at both edges
   * uncertain         - only weak signals (e.g. full energy at the end, which
                         could be a drum break OR a blend); review by ear
@@ -42,6 +45,9 @@ BURST_RATIO = 1.8  # edge onset density must be 1.8x the track's median
 TEMPO_SHIFT = 0.04 # local tempo must differ 4% from global
 STILL_RATIO = 0.8  # edge energy >= 80% of median counts as "no fade"
 RAMP_SLOPE = 0.15  # normalized energy slope per second for a ramp
+HARMONIC_SIM = 0.75 # edge-vs-body chroma similarity below this = harmonic shift
+                    # (calibrated: same-track edges measure 0.95-1.0, so this
+                    #  leaves headroom while still catching true key changes)
 
 
 def analyze(path, window=5.0):
@@ -54,6 +60,8 @@ def analyze(path, window=5.0):
     times = librosa.times_like(rms, sr=sr)
     onsets = librosa.onset.onset_strength(y=y, sr=sr)
     onset_times = librosa.times_like(onsets, sr=sr)
+    chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
+    chroma_times = librosa.times_like(chroma, sr=sr)
 
     # global tempo from the whole track
     try:
@@ -130,6 +138,23 @@ def analyze(path, window=5.0):
                 ev.append((f"energy falling away from {edge} edge ({slope:+.2f}/s - "
                            f"tail of a blend)", 2))
 
+        # 5. harmonic shift - chord content at the edge differs from the body.
+        #    Same energy guard as tempo: chroma on a silent fade-out tail is
+        #    noise and would fake a shift.
+        anchor = t1 if inward > 0 else t0
+        if w_rms >= 0.5 * median_rms:
+            c_mask = np.abs(chroma_times - anchor) < window
+            b_mask = np.abs(chroma_times - anchor) >= window
+            if c_mask.any() and b_mask.any():
+                edge_c = chroma[:, c_mask].mean(axis=1)
+                body_c = chroma[:, b_mask].mean(axis=1)
+                sim = float(np.dot(edge_c, body_c) /
+                            (np.linalg.norm(edge_c) * np.linalg.norm(body_c) + 1e-9))
+                if sim < HARMONIC_SIM:
+                    ev.append((f"harmonic content differs at {edge} edge "
+                               f"(chroma similarity {sim:.2f} vs track body - "
+                               f"different key/track bleeding in)", 2))
+
         return ev, still
 
     end_ev, end_still = edge_evidence(max(0.0, dur - window), dur, "end", +1)
@@ -143,7 +168,7 @@ def analyze(path, window=5.0):
         # another track's events or tempo at an edge - alone is strong proof
         verdict, conf = "from-mix", "high"
     elif ramp:
-        # energy rising/falling at an edge without a fade - blending signature
+        # energy ramp or harmonic shift at an edge - blending signature
         verdict, conf = "from-mix", "medium"
     elif total == 0:
         # clean fade at both edges, nothing else bleeding in
