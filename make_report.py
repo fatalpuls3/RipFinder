@@ -149,8 +149,7 @@ const SEV = {"from-mix high":0, "from-mix medium":1, "uncertain":2, "standalone 
 FILES.forEach(f => f.sev = SEV[f.verdict + (f.conf ? " " + f.conf : "")] ?? 4);
 
 document.getElementById("pathline").textContent =
-  "Scanned: " + META.folder + "  ·  " + FILES.length + " MP3 files  ·  generated " + META.date +
-  "  ·  follows your system dark/light theme";
+  "Scanned: " + META.folder + "  ·  " + FILES.length + " MP3 files  ·  generated " + META.date;
 
 const counts = {mix:0, unc:0, clean:0, speech:0};
 FILES.forEach(f => {
