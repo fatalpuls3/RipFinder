@@ -1,6 +1,6 @@
 # RipFinder
 
-I, yes, vibe codes this tool in order to help me scan songs that I had acquired back in the day (when you know things were being done) in order to see if they were ripped from a podcast, dj show or had some sort of DJ tag in them.  Because if they do, theres no sense in adding them to my DJ library and I will have to go purchase those tracks fresh.
+I, yes, vibe coded this tool in order to help me scan songs that I had acquired back in the day (when you know things were being done) in order to see if they were ripped from a podcast, dj show or had some sort of DJ tag in them.  Because if they do, theres no sense in adding them to my DJ library and I will have to go purchase those tracks fresh.
 This tool will generate a report where you can preview the tracks, seek on the tracks, click the time stamps a spoke word, DD tag, podcast tagline is to locate and verify its findings.  This tool will also attempt to detect whether or not the song was ripped from a DJ mix versus the song being in its original unmixed form.  The DJ mix deteciton is in the early stages of being tuned so there could be some htis or misses that are not valid. You are the DJ, you can listen form the report to determine if the finding is right.
 
 ## One-pass HTML report (recommended)
