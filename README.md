@@ -1,8 +1,29 @@
 # RipFinder
 
-Find spoken words (DJ talk, voice tags, intro/outro chatter) in a folder of MP3 files using OpenAI Whisper, detect whether tracks look ripped from a DJ mix, and get review lists you can read in Notepad.
+Find spoken words (DJ talk, voice tags) and DJ-mix rips in a folder of MP3 files, and review everything in one pretty, playable HTML report.
 
-## What it does
+## One-pass HTML report (recommended)
+
+`make_report.py` runs both analyses — Whisper speech transcription and DJ-mix rip detection — on every MP3 in a folder and writes a single self-contained report **into the scanned folder**:
+
+    RipFinder-YYYY-DD-MM.html   (overwritten each run; no prompts)
+
+The report:
+
+- follows your system dark/light theme
+- lists every track with a player: play/pause, −10s / +10s, click-to-seek bar
+- **speech timestamps are clickable** — clicking one seeks that spot in the track and plays it
+- rows expand to show the mix-check evidence (measured ratios and weights) plus the transcript
+- default order: files with speech first, then mix-check severity; click the **Mix check** or **Speech** column headers to sort either way (click again to reverse)
+
+```powershell
+python make_report.py "E:/DLMusic/1Go Through"
+python make_report.py "E:/DLMusic/1Go Through" --model medium --window 8
+```
+
+If a track's MP3 isn't sitting next to the report (e.g., you moved the HTML), the player falls back to a short demo tone so the controls stay usable.
+
+## Standalone: speech transcription
 
 `find_tags.py` transcribes every `.mp3` in **one folder** (top level only, not subfolders) using [faster-whisper](https://github.com/SYSTRAN/faster-whisper), and writes two review files:
 
@@ -11,7 +32,7 @@ Find spoken words (DJ talk, voice tags, intro/outro chatter) in a folder of MP3 
 | `FoundVocals.txt` | Only files where speech was found — timestamps (`m:ss`) + words |
 | `fullreview.txt` | Every file processed, including ones with no speech |
 
-Both files are written to the folder you run from. `--edges-only` keeps only speech in the first/last 30 seconds of each file — useful for spotting DJ intro/outro tags.
+Both files are written to the folder you run from. `--edges-only` keeps only speech in the first/last 30 seconds of each file — useful for spotting DJ intro/outro tags. (The HTML report supersedes these for combined review; the txt outputs remain for quick grepping.)
 
 ## DJ-mix rip detection
 
@@ -36,7 +57,7 @@ Verdicts are rule-based (no flat score):
 | `standalone` (high) | No evidence at all: clean fade at both edges |
 | `uncertain` | Only weak signals (e.g. full energy at the end) — review by ear |
 
-Results are written to `MixCheck.txt` with the exact evidence (measured ratios, tempos, slopes) behind every verdict, plus a summary count.
+Standalone runs write `MixCheck.txt` with the exact evidence (measured ratios, tempos, slopes) behind every verdict, plus a summary count:
 
 ```powershell
 python find_mixes.py "E:/DLMusic/1Go Through"
@@ -65,19 +86,18 @@ E:\tools\whisper-venv\Scripts\pip install faster-whisper librosa
 
 Double-click `find_djtags.bat`. It:
 
-1. Checks the venv Python and `find_tags.py` exist
+1. Checks the venv Python and `make_report.py` exist
 2. Asks for the folder to scan (re-asks if it doesn't exist)
 3. Asks for the Whisper model (Enter = `small`)
-4. Asks whether to also run the DJ-mix check (`y` runs `find_mixes.py`)
-5. Runs the scans, then opens `FoundVocals.txt`, `fullreview.txt`, and `MixCheck.txt` in Notepad
+4. Runs the one-pass scan (speech + mix check) and writes `RipFinder-YYYY-DD-MM.html` into the scanned folder
+5. Opens the report in your default browser
 
 ### Command line
 
 ```powershell
-python find_tags.py "E:/DLMusic/1Go Through"
+python make_report.py "E:/DLMusic/1Go Through"
 python find_tags.py "E:/DLMusic/1Go Through" --edges-only
-python find_tags.py "E:/DLMusic/1Go Through" --model medium
-python find_tags.py "E:/DLMusic/1Go Through" --device cuda
+python find_mixes.py "E:/DLMusic/1Go Through" --window 3
 ```
 
 ### Options
@@ -86,11 +106,12 @@ python find_tags.py "E:/DLMusic/1Go Through" --device cuda
 |--------|---------|---------|
 | `folder` | — | Folder containing MP3s (top level only) |
 | `--model` | `small` | Whisper model size: `tiny` / `base` / `small` / `medium` |
-| `--edges-only` | off | Keep only speech in the first/last 30 s of each file |
+| `--edges-only` | off | Keep only speech in the first/last 30 s of each file (find_tags.py) |
+| `--window` | `5` | Mix-check edge window in seconds (make_report.py / find_mixes.py) |
 | `--device` | `cpu` | `cpu` (int8) or `cuda` (float16) |
 
 ## Notes
 
 - Transcription settings: VAD filtering on (threshold 0.3, min speech 100 ms), beam size 1, no context carry-over between segments — tuned for speed.
 - Larger models are more accurate but slower; `medium` is a good tradeoff for noisy or accented speech.
-- Files that fail to transcribe are logged in `fullreview.txt` as `(failed to process)` and the run continues.
+- Files that fail to transcribe or analyze are still listed in the report (with a failure note) and the run continues.
