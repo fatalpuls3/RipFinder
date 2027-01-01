@@ -13,6 +13,8 @@ tempo and don't add extra events. Blends do:
 
   * onset burst    - two tracks playing at once = more onsets than usual
   * tempo shift    - a non-beat-matched blend changes tempo near the edge
+                     (measured with the onset envelope and a beat-grid fit,
+                     so octave errors and quiet tails don't fake a shift)
   * harmonic shift - chord content at the edge differs from the track's body
                      (a different key/track bleeding in; not every blend
                      shifts key, but when it does it's strong evidence)
@@ -43,11 +45,42 @@ RAMP_WIN = 3.0     # seconds used for the energy-ramp check
 STILL_WIN = 1.5    # seconds used for the "still at full energy" check
 BURST_RATIO = 1.8  # edge onset density must be 1.8x the track's median
 TEMPO_SHIFT = 0.04 # local tempo must differ 4% from global
+TEMPO_WIN = 12.0   # seconds of audio used for each edge's local tempo check
+CHUNK_SEC = 30.0   # chunk length for the global-tempo octave sanity check
+OCTAVE_TOL = 0.20  # whole-file tempo may differ from the chunk median by 20%
 STILL_RATIO = 0.8  # edge energy >= 80% of median counts as "no fade"
 RAMP_SLOPE = 0.15  # normalized energy slope per second for a ramp
 HARMONIC_SIM = 0.75 # edge-vs-body chroma similarity below this = harmonic shift
                     # (calibrated: same-track edges measure 0.95-1.0, so this
                     #  leaves headroom while still catching true key changes)
+
+
+def track_tempo(y, sr, onsets, t0, t1):
+    """Tempo of [t0, t1) in bpm, or None if it can't be measured reliably.
+
+    beat_track needs the onset envelope: without it the beat grid collapses
+    to half-tempo values on drum-heavy tracks (69.8 for a 143 bpm track).
+    The raw tempo is also quantized to whole analysis frames (at 22050 Hz /
+    hop 512 it can only be 2584/integer); a least-squares fit through the
+    beat frames gives the sub-frame value DJ software reports.
+    """
+    f0, f1 = int(round(t0 * sr / 512)), int(round(t1 * sr / 512))
+    seg_env = onsets[f0:f1]
+    seg = y[int(t0 * sr):int(t1 * sr)]
+    if len(seg) < sr * 6 or len(seg_env) < 128:
+        return None
+    try:
+        tempo, beats = librosa.beat.beat_track(y=seg, sr=sr, onset_envelope=seg_env)
+    except Exception:
+        return None
+    tempo = float(np.atleast_1d(tempo)[0])
+    if len(beats) >= 4:
+        slope = np.polyfit(np.arange(len(beats)), beats, 1)[0]
+        if slope > 1:
+            fit = 60.0 * (sr / 512) / slope
+            if 0.75 * tempo < fit < 1.35 * tempo:
+                tempo = fit
+    return tempo
 
 
 def analyze(path, window=5.0):
@@ -63,12 +96,20 @@ def analyze(path, window=5.0):
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
     chroma_times = librosa.times_like(chroma, sr=sr)
 
-    # global tempo from the whole track
-    try:
-        gtempo, _ = librosa.beat.beat_track(y=y, sr=sr)
-        gtempo = float(np.atleast_1d(gtempo)[0])
-    except Exception:
-        gtempo = 0.0
+    # global tempo: envelope-aware beat tracking with a beat-grid refinement.
+    # On tracks with a long quiet intro beat_track can still lock onto the
+    # wrong octave, so the whole-file estimate is sanity-checked against the
+    # median of 30-second chunks and pulled back when they disagree badly.
+    gtempo = track_tempo(y, sr, onsets, 0.0, dur) or 0.0
+    if gtempo > 0 and dur >= 2 * CHUNK_SEC:
+        chunks = [(t0, track_tempo(y, sr, onsets, t0, t0 + CHUNK_SEC))
+                  for t0 in np.arange(0.0, max(0.0, dur - CHUNK_SEC) + 1, CHUNK_SEC)]
+        vals = [c for _, c in chunks if c]
+        if vals:
+            med = float(np.median(vals))
+            if abs(gtempo - med) / med > OCTAVE_TOL:
+                best_t0 = min(chunks, key=lambda p: abs((p[1] or 0.0) - med))[0]
+                gtempo = track_tempo(y, sr, onsets, best_t0, best_t0 + CHUNK_SEC) or med
 
     # onset density per 1-second bin -> track-wide median (robust baseline)
     edges = np.arange(0, dur + 1, 1.0)
@@ -82,16 +123,6 @@ def analyze(path, window=5.0):
 
     median_rms = float(np.median(rms)) or 1.0
 
-    def local_tempo(t0, t1):
-        seg = y[int(t0 * sr):int(t1 * sr)]
-        if len(seg) < sr * 4:
-            return None
-        try:
-            t, _ = librosa.beat.beat_track(y=seg, sr=sr)
-            return float(np.atleast_1d(t)[0])
-        except Exception:
-            return None
-
     def edge_evidence(t0, t1, edge, inward):
         """Signals for one edge. `inward` is +1 at the end, -1 at the start."""
         ev = []
@@ -104,12 +135,19 @@ def analyze(path, window=5.0):
             ev.append((f"onset burst at {edge} edge ({local_dens / base:.0%} of average "
                        f"density - another track is bleeding in)", 3))
 
-        # 2. tempo shift - non-beat-matched blend. Only trust it when the
-        #    window has real energy: beat tracking on a quiet fade-out tail
-        #    returns garbage tempo and would fake a shift.
+        # 2. tempo shift - non-beat-matched blend. Tempo is measured on a
+        #    12-second window reaching across the edge, with the onset
+        #    envelope and a beat-grid fit; a quiet fade-out tail (below half
+        #    the track's median energy) is skipped - beat tracking on silence
+        #    is meaningless and would fake a shift.
         w_mask = np.abs(times - (t1 if inward > 0 else t0)) < window
         w_rms = float(np.mean(rms[w_mask])) if w_mask.any() else 0.0
-        lt = local_tempo(t0, t1) if w_rms >= 0.5 * median_rms else None
+        ta = t1 if inward > 0 else t0
+        ts0 = max(0.0, ta - TEMPO_WIN) if inward > 0 else ta
+        ts1 = dur if inward > 0 else min(dur, ta + TEMPO_WIN)
+        t_mask = (times >= ts0) & (times < ts1)
+        t_rms = float(np.mean(rms[t_mask])) if t_mask.any() else 0.0
+        lt = track_tempo(y, sr, onsets, ts0, ts1) if t_rms >= 0.5 * median_rms else None
         if lt and gtempo > 0 and abs(lt - gtempo) / gtempo >= TEMPO_SHIFT:
             ev.append((f"tempo shift at {edge} edge ({lt:.1f} vs {gtempo:.1f} bpm "
                        f"- different track bleeding in)", 3))

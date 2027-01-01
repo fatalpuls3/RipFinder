@@ -10,7 +10,9 @@ scanned folder itself:
 The report: follows your system dark/light theme, every track has a player
 (play / -10s / +10s / seek bar), speech timestamps are clickable to auto-seek
 that part of the track, rows expand for mix-check evidence and transcript,
-and the list sorts by Speech or Mix-check severity.
+the summary chips filter the list, Expand all / Collapse all open or close
+every row, only one track plays at a time (collapsing a row stops it), and
+the list sorts by Speech or Mix-check severity.
 
 Usage:
     python make_report.py "E:/DLMusic/1Go Through"
@@ -63,7 +65,10 @@ TEMPLATE = """<!doctype html>
   header .path { color:var(--muted); font-size:14px; margin:0 0 14px; }
   .chips { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:22px; }
   .chip { background:var(--card); border:1px solid var(--line); border-radius:999px;
-          padding:6px 14px; font-size:13px; font-weight:600; }
+          padding:6px 14px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit;
+          color:var(--ink); }
+  .chip:hover { border-color:var(--accent); }
+  .chip.active { background:var(--accent-bg); border-color:var(--accent); }
   .chip b { font-weight:800; }
   .chip.red b{color:var(--red);} .chip.amber b{color:var(--amber);}
   .chip.green b{color:var(--green);} .chip.blue b{color:var(--accent);}
@@ -120,6 +125,10 @@ TEMPLATE = """<!doctype html>
     <h1>RipFinder Report</h1>
     <p class="path" id="pathline"></p>
     <div class="chips" id="chips"></div>
+    <div class="chips" id="tools">
+      <button class="chip" id="expandAll">Expand all</button>
+      <button class="chip" id="collapseAll">Collapse all</button>
+    </div>
   </header>
 
   <table class="list" id="list">
@@ -135,9 +144,11 @@ TEMPLATE = """<!doctype html>
   </table>
 
   <footer>Click a row to expand its details. Click the <b>Mix check</b> or <b>Speech</b>
-  headers to sort (click again to reverse). Click a speech timestamp to seek that spot in the
-  track. Players load the MP3 sitting next to this report; a demo tone plays if a file isn't
-  found. Colors follow your system dark/light setting.</footer>
+  headers to sort (click again to reverse). Click a summary chip to show only those tracks
+  (click it again to clear). <b>Expand all</b> / <b>Collapse all</b> open or close every row;
+  collapsing a row stops its playback, and only one track plays at a time. Click a speech
+  timestamp to seek that spot in the track. Players load the MP3 sitting next to this report;
+  a demo tone plays if a file isn't found. Colors follow your system dark/light setting.</footer>
 </div>
 
 <script>
@@ -158,11 +169,31 @@ FILES.forEach(f => {
   else if (f.verdict === "standalone") counts.clean++;
   if (f.speech) counts.speech++;
 });
-document.getElementById("chips").innerHTML =
-  `<span class="chip red"><b>${counts.mix}</b> from DJ mix</span>` +
-  `<span class="chip amber"><b>${counts.unc}</b> uncertain</span>` +
-  `<span class="chip green"><b>${counts.clean}</b> standalone</span>` +
-  `<span class="chip blue"><b>${counts.speech}</b> with speech found</span>`;
+// chips double as filters: click one to show only those tracks, click again to clear
+const FILTERS = {
+  mix:    f => f.verdict === "from-mix",
+  unc:    f => f.verdict === "uncertain",
+  clean:  f => f.verdict === "standalone",
+  speech: f => !!f.speech,
+};
+let filter = null;
+const chipDefs = [["red","mix","from DJ mix",counts.mix],
+                  ["amber","unc","uncertain",counts.unc],
+                  ["green","clean","standalone",counts.clean],
+                  ["blue","speech","with speech found",counts.speech]];
+const chipsEl = document.getElementById("chips");
+chipDefs.forEach(([cls,key,label,n]) => {
+  const c = document.createElement("button");
+  c.className = "chip " + cls;
+  c.innerHTML = `<b>${n}</b> ${label}`;
+  c.addEventListener("click", () => {
+    filter = (filter === key) ? null : key;
+    chipsEl.querySelectorAll(".chip").forEach((el,i) =>
+      el.classList.toggle("active", filter === chipDefs[i][1]));
+    render();
+  });
+  chipsEl.appendChild(c);
+});
 
 function demoUrl(name){
   const sr=22050, secs=12, n=sr*secs;
@@ -182,8 +213,13 @@ function demoUrl(name){
   return URL.createObjectURL(new Blob([bytes],{type:"audio/wav"}));
 }
 
-const players = {};
+const players = {};   // name -> Audio
+const rowbtns = {};   // name -> the ▶ button in that track's row
 const openState = {};
+
+function stopOthers(name){
+  for (const k in players) if (k !== name && !players[k].paused) players[k].pause();
+}
 
 function badgeFor(f){
   const cls = f.verdict==="from-mix" ? "mix" : f.verdict==="uncertain" ? "unc"
@@ -219,9 +255,9 @@ function wirePlayer(div, name){
     fill.style.width=(100*audio.currentTime/audio.duration)+"%";
     time.textContent=fmt(audio.currentTime)+" / "+fmt(audio.duration);
   });
-  pp.addEventListener("click",()=>{ audio.paused?audio.play():audio.pause(); pp.textContent=audio.paused?"▶":"❚❚"; });
-  audio.addEventListener("play",()=>pp.textContent="❚❚");
-  audio.addEventListener("pause",()=>pp.textContent="▶");
+  pp.addEventListener("click",()=>{ audio.paused?audio.play():audio.pause(); });
+  audio.addEventListener("play",()=>{ pp.textContent="❚❚"; const rb=rowbtns[name]; if(rb) rb.textContent="❚❚"; stopOthers(name); });
+  audio.addEventListener("pause",()=>{ pp.textContent="▶"; const rb=rowbtns[name]; if(rb) rb.textContent="▶"; });
   div.querySelector(".back").addEventListener("click",()=>{ audio.currentTime=Math.max(0,audio.currentTime-10); });
   div.querySelector(".fwd").addEventListener("click",()=>{ audio.currentTime=Math.min(audio.duration||0,audio.currentTime+10); });
   bar.addEventListener("click",e=>{ const r=bar.getBoundingClientRect();
@@ -232,9 +268,14 @@ function wirePlayer(div, name){
 let sortKey=null, sortDir=1;
 
 function render(){
-  const rows = sortKey==="speech" ? [...FILES].sort((a,b)=>((a.speech?0:1)-(b.speech?0:1))*sortDir || a.sev-b.sev || a.name.localeCompare(b.name))
-             : sortKey==="mix"    ? [...FILES].sort((a,b)=>(a.sev-b.sev)*sortDir || a.name.localeCompare(b.name))
-             : [...FILES].sort((a,b)=>((a.speech?0:1)-(b.speech?0:1)) || a.sev-b.sev || a.name.localeCompare(b.name));
+  // rebuilding replaces every Audio object - stop playback first so old
+  // players can't keep going in the background
+  Object.values(players).forEach(a=>{ if(!a.paused) a.pause(); });
+  let rows = [...FILES];
+  if (filter) rows = rows.filter(FILTERS[filter]);
+  rows = sortKey==="speech" ? rows.sort((a,b)=>((a.speech?0:1)-(b.speech?0:1))*sortDir || a.sev-b.sev || a.name.localeCompare(b.name))
+       : sortKey==="mix"    ? rows.sort((a,b)=>(a.sev-b.sev)*sortDir || a.name.localeCompare(b.name))
+       : rows.sort((a,b)=>((a.speech?0:1)-(b.speech?0:1)) || a.sev-b.sev || a.name.localeCompare(b.name));
   const tbody=document.getElementById("tbody");
   tbody.innerHTML="";
   rows.forEach(f=>{
@@ -251,16 +292,18 @@ function render(){
     dt.innerHTML=`<td colspan="7">${detailHtml(f)}</td>`;
     tbody.appendChild(tr); tbody.appendChild(dt);
     wirePlayer(dt.querySelector(".player"), f.name);
+    const rb=tr.querySelector(".rowbtn"); rowbtns[f.name]=rb;
+    // row play button: toggle playback; the audio's own events keep both
+    // icons (row + detail player) in sync
+    rb.addEventListener("click",()=>{ const a=players[f.name]; if(!a) return;
+      a.paused?a.play():a.pause(); });
     tr.addEventListener("click",e=>{
       if(e.target.classList.contains("rowbtn")) return;  // play/pause handled separately
       openState[f.name]=!openState[f.name];
       dt.style.display=openState[f.name]?"":"none";
       tr.querySelector(".exp").textContent=openState[f.name]?"▴":"▾";
+      if(!openState[f.name]){ const a=players[f.name]; if(a && !a.paused) a.pause(); }  // collapse stops playback
     });
-  });
-  tbody.querySelectorAll(".rowbtn").forEach(b=>{
-    b.addEventListener("click",()=>{ const a=players[b.dataset.f]; if(!a) return;
-      a.paused?a.play():a.pause(); });
   });
   // clickable speech timestamps -> seek that spot in the track
   tbody.querySelectorAll(".speech .t[data-sec]").forEach(t=>{
@@ -280,6 +323,12 @@ document.getElementById("sort-mix").addEventListener("click",()=>{
 });
 document.getElementById("sort-speech").addEventListener("click",()=>{
   if(sortKey==="speech") sortDir*=-1; else {sortKey="speech"; sortDir=1;} render();
+});
+document.getElementById("expandAll").addEventListener("click",()=>{
+  FILES.forEach(f=>openState[f.name]=true); render();
+});
+document.getElementById("collapseAll").addEventListener("click",()=>{
+  FILES.forEach(f=>openState[f.name]=false); render();  // render() also stops playback
 });
 render();
 </script>
