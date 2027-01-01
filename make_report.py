@@ -21,6 +21,7 @@ Usage:
 """
 import argparse
 import json
+import numpy as np
 import shutil
 import sys
 from datetime import date
@@ -366,13 +367,23 @@ def main():
     if device == "auto":
         # use the GPU when the machine has one, CPU otherwise
         device = "cuda" if shutil.which("nvidia-smi") else "cpu"
-    try:
-        model = WhisperModel(args.model, device=device,
-                             compute_type="int8" if device == "cpu" else "float16")
-    except Exception:
-        if device != "cpu":
-            print("GPU init failed - falling back to CPU")
-            model = WhisperModel(args.model, device="cpu", compute_type="int8")
+
+    def make_model(dev):
+        return WhisperModel(args.model, device=dev,
+                            compute_type="int8" if dev == "cpu" else "float16")
+
+    model = make_model(device)
+    if device == "cuda":
+        # nvidia-smi alone doesn't prove the GPU stack works: cuBLAS/cuDNN can
+        # be missing or unloadable, and that only fails on the first real
+        # encode - not on model creation. Force a tiny encode to find out.
+        try:
+            model.transcribe(np.zeros(16000, dtype=np.float32),
+                             vad_filter=False, beam_size=1)
+        except Exception as e:
+            print(f"GPU test failed ({type(e).__name__}: {str(e)[:90]}) - falling back to CPU")
+            device = "cpu"
+            model = make_model(device)
 
     rows = []
     for i, f in enumerate(files, 1):
