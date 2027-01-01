@@ -1,0 +1,4 @@
+# RipFinder runtime dependencies, pinned to the versions this was tested with.
+# (ctranslate2, onnxruntime, numpy, numba etc. come in as compatible deps.)
+faster-whisper==1.2.1
+librosa==1.0.1

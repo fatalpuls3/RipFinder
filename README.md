@@ -3,6 +3,20 @@
 I, yes, vibe coded this tool in order to help me scan songs that I had acquired back in the day (when you know things were being done) in order to see if they were ripped from a podcast, dj show or had some sort of DJ tag in them.  Because if they do, theres no sense in adding them to my DJ library and I will have to go purchase those tracks fresh.
 This tool will generate a report where you can preview the tracks, seek on the tracks, click the time stamps a spoke word, DD tag, podcast tagline is to locate and verify its findings.  This tool will also attempt to detect whether or not the song was ripped from a DJ mix versus the song being in its original unmixed form.  The DJ mix deteciton is in the early stages of being tuned so there could be some htis or misses that are not valid. You are the DJ, you can listen form the report to determine if the finding is right.
 
+## Install (portable package - recommended)
+
+No Python install needed on the target machine:
+
+1. On a build machine, run `.\build_portable.ps1` (downloads the Python embeddable, installs the pinned dependencies, zips everything into `dist\`).
+2. Unzip `RipFinder-<version>-win64.zip` anywhere on the target machine.
+3. Double-click `find_djtags.bat` in the unzipped folder.
+
+The first scan downloads the Whisper model (~460 MB for `small`) and caches it in the package's `hf-cache` folder, so the package stays self-contained and can be deleted at any time. `find_djtags.bat` finds its interpreter automatically: bundled python first (portable package), then `%LOCALAPPDATA%\RipFinder\venv`, then the legacy `E:\tools\whisper-venv`.
+
+On machines with an NVIDIA GPU the scan uses CUDA automatically (`--device auto` is the default) and falls back to CPU when there is no GPU or the GPU stack isn't available.
+
+Prefer a normal install instead? `pip install -r requirements.txt` into any Python 3.10+ and run `python make_report.py "folder"` as usual.
+
 ## One-pass HTML report (recommended)
 
 `make_report.py` runs both analyses — Whisper speech transcription and DJ-mix rip detection — on every MP3 in a folder and writes a single self-contained report **into the scanned folder**:

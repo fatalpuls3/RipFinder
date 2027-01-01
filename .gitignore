@@ -6,3 +6,7 @@ RipFinder-*.html
 
 # Python
 __pycache__/
+
+# Build output
+build/
+dist/

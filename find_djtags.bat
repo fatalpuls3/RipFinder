@@ -2,8 +2,15 @@
 setlocal
 title DJ Tag Finder
 
-set "PY=E:\tools\whisper-venv\Scripts\python.exe"
+REM interpreter resolution: bundled python (portable package) -> RipFinder venv
+REM -> legacy tools venv, so the same bat works everywhere
+set "PY=%~dp0python\python.exe"
+if not exist "%PY%" set "PY=%LOCALAPPDATA%\RipFinder\venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=E:\tools\whisper-venv\Scripts\python.exe"
 set "SCRIPT=%~dp0make_report.py"
+
+REM portable packages keep the whisper model cache inside the package folder
+if exist "%~dp0python\python.exe" set "HF_HOME=%~dp0hf-cache"
 
 if not exist "%PY%" goto nopy
 if not exist "%SCRIPT%" goto noscript
@@ -53,8 +60,11 @@ echo That folder doesn't exist. Try again.
 goto askdir
 
 :nopy
-echo Can't find the venv Python at:
-echo   %PY%
+echo No Python found. Looked for:
+echo   a bundled python.exe next to this file (portable package)
+echo   %LOCALAPPDATA%\RipFinder\venv
+echo   E:\tools\whisper-venv
+echo Run build_portable.ps1, or pip install -r requirements.txt into any Python 3.10+.
 pause
 exit /b 1
 

@@ -21,6 +21,7 @@ Usage:
 """
 import argparse
 import json
+import shutil
 import sys
 from datetime import date
 from pathlib import Path
@@ -343,7 +344,8 @@ def main():
     ap.add_argument("folder")
     ap.add_argument("--model", default="small", help="tiny/base/small/medium")
     ap.add_argument("--window", type=float, default=5.0, help="mix-check edge window seconds")
-    ap.add_argument("--device", default="cpu", help="cpu or cuda")
+    ap.add_argument("--device", default="auto",
+                    help="auto (default: GPU when the machine has one), cpu or cuda")
     ap.add_argument("--bpm-range", default="78-155",
                     help="BPM range for octave folding, e.g. 78-155 (default "
                          "78-155, matching rekordbox)")
@@ -360,8 +362,17 @@ def main():
     files = sorted(folder.glob("*.mp3"))  # top level only
     print(f"Found {len(files)} mp3 files in {folder}")
 
-    compute = "int8" if args.device == "cpu" else "float16"
-    model = WhisperModel(args.model, device=args.device, compute_type=compute)
+    device = args.device
+    if device == "auto":
+        # use the GPU when the machine has one, CPU otherwise
+        device = "cuda" if shutil.which("nvidia-smi") else "cpu"
+    try:
+        model = WhisperModel(args.model, device=device,
+                             compute_type="int8" if device == "cpu" else "float16")
+    except Exception:
+        if device != "cpu":
+            print("GPU init failed - falling back to CPU")
+            model = WhisperModel(args.model, device="cpu", compute_type="int8")
 
     rows = []
     for i, f in enumerate(files, 1):
