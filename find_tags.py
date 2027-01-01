@@ -14,6 +14,30 @@ import argparse
 import traceback
 from pathlib import Path
 
+
+def put_nvidia_dlls_on_path():
+    """Make the CUDA runtime DLLs findable on Windows.
+
+    ctranslate2's wheel bundles cuDNN but not cuBLAS; the CUDA 12 runtime
+    DLLs ship via the nvidia-*-cu12 pip packages, whose bin directories
+    are not on PATH by default. Prepend them so GPU inference can load
+    cublas & friends; a no-op when the packages aren't installed (the CPU
+    fallback then applies). Must run before faster_whisper/ctranslate2
+    is imported.
+    """
+    import importlib.util
+    import os
+    spec = importlib.util.find_spec("nvidia")
+    if spec and spec.submodule_search_locations:
+        for root in spec.submodule_search_locations:
+            for sub in ("cublas", "cudnn", "cuda_nvrtc", "cuda_runtime", "cupti"):
+                d = os.path.join(root, sub, "bin")
+                if os.path.isdir(d):
+                    os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
+
+
+put_nvidia_dlls_on_path()
+
 from faster_whisper import WhisperModel
 
 

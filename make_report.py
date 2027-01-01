@@ -29,8 +29,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from find_tags import transcribe  # importing this first puts the nvidia CUDA
+                                  # DLL dirs on PATH before ctranslate2 loads
 from faster_whisper import WhisperModel
-from find_tags import transcribe
 from find_mixes import analyze
 
 

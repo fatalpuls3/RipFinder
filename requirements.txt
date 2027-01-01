@@ -2,3 +2,7 @@
 # (ctranslate2, onnxruntime, numpy, numba etc. come in as compatible deps.)
 faster-whisper==1.2.1
 librosa==1.0.1
+# ctranslate2's Windows wheel ships cuDNN but NOT cuBLAS; without this the GPU
+# stack can't load cublas64_12.dll and every scan silently falls back to CPU.
+# find_tags.py puts its bin dir on PATH automatically before ctranslate2 loads.
+nvidia-cublas-cu12==12.9.2.10

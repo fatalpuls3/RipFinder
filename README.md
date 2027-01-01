@@ -41,7 +41,7 @@ The first scan downloads the Whisper model and caches it in the package's `hf-ca
 
 ### GPU
 
-On machines with an NVIDIA GPU the scan uses CUDA automatically (the bundled runtime supports it) and falls back to CPU when there's no GPU or the GPU stack can't initialize. Force either with `--device cpu` or `--device cuda` if needed.
+On machines with an NVIDIA GPU the scan uses CUDA automatically and falls back to CPU when there's no GPU or the GPU stack can't initialize (it forces a test encode at startup to find out — a broken GPU stack no longer crashes the scan). Force either with `--device cpu` or `--device cuda` if needed. Note: ctranslate2's Windows wheel doesn't ship cuBLAS, so the package includes `nvidia-cublas-cu12`; without it the GPU stack can't load and every scan silently falls back to CPU.
 
 ### Updating
 
