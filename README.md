@@ -5,17 +5,49 @@ This tool will generate a report where you can preview the tracks, seek on the t
 
 ## Install (portable package - recommended)
 
-No Python install needed on the target machine:
+The portable package is a self-contained zip: Python, all dependencies, and the scripts bundled together. Nothing to install on the target machine — no Python, no admin rights, no configuration.
 
-1. On a build machine, run `.\build_portable.ps1` (downloads the Python embeddable, installs the pinned dependencies, zips everything into `dist\`).
-2. Unzip `RipFinder-<version>-win64.zip` anywhere on the target machine.
-3. Double-click `find_djtags.bat` in the unzipped folder.
+### Getting the package
 
-The first scan downloads the Whisper model (~460 MB for `small`) and caches it in the package's `hf-cache` folder, so the package stays self-contained and can be deleted at any time. `find_djtags.bat` finds its interpreter automatically: bundled python first (portable package), then `%LOCALAPPDATA%\RipFinder\venv`, then the legacy `E:\tools\whisper-venv`.
+Build it from this repo on any Windows machine:
 
-On machines with an NVIDIA GPU the scan uses CUDA automatically (`--device auto` is the default) and falls back to CPU when there is no GPU or the GPU stack isn't available.
+```powershell
+.\build_portable.ps1
+```
 
-Prefer a normal install instead? `pip install -r requirements.txt` into any Python 3.10+ and run `python make_report.py "folder"` as usual.
+That downloads the Python embeddable runtime (3.12), installs the pinned dependencies from `requirements.txt`, and writes `dist\RipFinder-1.0-win64.zip` (~230 MB). Pass `-Version 1.1` to bump the version or `-PythonVersion 3.11.9` to target a different runtime. You can also just take a `RipFinder-*-win64.zip` that someone already built.
+
+### Using it
+
+1. Unzip `RipFinder-<version>-win64.zip` anywhere, e.g. `C:\Tools\RipFinder`.
+2. Double-click `find_djtags.bat` in that folder.
+3. Enter the folder of MP3s to scan (top-level `.mp3` files only) and pick a Whisper model (Enter = `small`).
+4. The scan runs, writes `RipFinder-YYYY-DD-MM.html` into the scanned folder, and opens it in your browser.
+
+The package layout:
+
+```
+RipFinder-1.0-win64\
+  find_djtags.bat      <- run this
+  find_tags.py  find_mixes.py  make_report.py
+  requirements.txt  README.txt
+  python\              <- bundled Python 3.12 + all dependencies
+  hf-cache\            <- created on first run; whisper model weights live here
+```
+
+### First run, offline use, and removal
+
+The first scan downloads the Whisper model and caches it in the package's `hf-cache` folder (~460 MB for `small`, ~1.5 GB for `medium`). After that, everything works with no internet. Because the cache lives inside the package, deleting the unzipped folder removes RipFinder completely — model included.
+
+### GPU
+
+On machines with an NVIDIA GPU the scan uses CUDA automatically (the bundled runtime supports it) and falls back to CPU when there's no GPU or the GPU stack can't initialize. Force either with `--device cpu` or `--device cuda` if needed.
+
+### Updating
+
+There's no in-place updater: re-run `build_portable.ps1` with a new `-Version` and replace the unzipped folder.
+
+Prefer a normal install instead? `pip install -r requirements.txt` into any Python 3.10+ and run `python make_report.py "folder"` as usual. (`find_djtags.bat` only auto-finds the bundled package python, `%LOCALAPPDATA%\RipFinder\venv`, or the legacy `E:\tools\whisper-venv` — for any other install, call `python` directly.)
 
 ## One-pass HTML report (recommended)
 
@@ -58,7 +90,7 @@ It checks the first and last `--window` seconds (default 5) of each file for fiv
 | Signal | Why it works |
 |--------|--------------|
 | **onset burst** (≥1.8× average event density) | Two tracks playing at once = more onsets than usual. Drum breaks don't trigger this — percussion keeps the same density. |
-| **tempo shift** (≥4% vs global tempo) | A non-beat-matched blend changes tempo near the edge. Only trusted when the window has real energy — beat tracking on a silent fade-out tail returns garbage. |
+| **tempo shift** (≥4% vs global tempo) | A non-beat-matched blend changes tempo near the edge. Measured with the onset envelope and a beat-grid fit, folded into a BPM range (default 78-155, like rekordbox), and skipped on quiet fade-out tails — octave errors and silence can't fake a shift. |
 | **harmonic shift** (edge chroma similarity <0.75 vs track body) | A blend into a different key changes the chord content at the edge. Not every blend shifts key (beat-matched harmonic mixes keep the same pitch classes), but when one does it's strong evidence. Threshold calibrated: same-track edges measure 0.95–1.0. |
 | **energy ramp** | The next (or previous) track fading over this one's tail. |
 | **full energy at the end** (≥80% of average, no fade-out) | Weak signal on its own — could be a drum break *or* a blend. |
@@ -79,21 +111,23 @@ python find_mixes.py "E:/DLMusic/1Go Through"
 python find_mixes.py "E:/DLMusic/1Go Through" --window 3
 ```
 
-Requires `librosa` in the venv:
+Requires `librosa` (bundled in the portable package; for a manual install):
 
 ```powershell
-E:\tools\whisper-venv\Scripts\pip install librosa
+pip install -r requirements.txt
 ```
 
 ## Requirements
 
-- Python with `faster-whisper` and `librosa` installed (the batch file expects a venv at `E:\tools\whisper-venv`)
-- ffmpeg on PATH (required by faster-whisper)
+**Portable package (recommended):** none — Python, dependencies, and the scripts are all bundled. See above.
+
+**Manual install:** Python 3.10+ with the pinned dependencies:
 
 ```powershell
-python -m venv E:\tools\whisper-venv
-E:\tools\whisper-venv\Scripts\pip install faster-whisper librosa
+pip install -r requirements.txt
 ```
+
+No system ffmpeg needed: faster-whisper decodes audio through PyAV, whose wheels bundle FFmpeg (the portable package ships FFmpeg 9.1).
 
 ## Usage
 
@@ -101,7 +135,7 @@ E:\tools\whisper-venv\Scripts\pip install faster-whisper librosa
 
 Double-click `find_djtags.bat`. It:
 
-1. Checks the venv Python and `make_report.py` exist
+1. Finds a Python (bundled package python, `%LOCALAPPDATA%\RipFinder\venv`, or the legacy `E:\tools\whisper-venv`) and `make_report.py`
 2. Asks for the folder to scan (re-asks if it doesn't exist)
 3. Asks for the Whisper model (Enter = `small`)
 4. Runs the one-pass scan (speech + mix check) and writes `RipFinder-YYYY-DD-MM.html` into the scanned folder
@@ -123,7 +157,8 @@ python find_mixes.py "E:/DLMusic/1Go Through" --window 3
 | `--model` | `small` | Whisper model size: `tiny` / `base` / `small` / `medium` |
 | `--edges-only` | off | Keep only speech in the first/last 30 s of each file (find_tags.py) |
 | `--window` | `5` | Mix-check edge window in seconds (make_report.py / find_mixes.py) |
-| `--device` | `cpu` | `cpu` (int8) or `cuda` (float16) |
+| `--device` | `auto` | `auto` uses the GPU when the machine has one (int8 on CPU, float16 on GPU); `cpu` / `cuda` to force |
+| `--bpm-range` | `78-155` | BPM range for octave folding in the mix check, e.g. `90-160` (make_report.py / find_mixes.py) |
 
 ## Notes
 
