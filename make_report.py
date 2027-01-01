@@ -17,6 +17,7 @@ the list sorts by Speech or Mix-check severity.
 Usage:
     python make_report.py "E:/DLMusic/1Go Through"
     python make_report.py "E:/DLMusic/1Go Through" --model medium --window 8
+    python make_report.py "E:/DLMusic/1Go Through" --bpm-range 90-160
 """
 import argparse
 import json
@@ -343,7 +344,17 @@ def main():
     ap.add_argument("--model", default="small", help="tiny/base/small/medium")
     ap.add_argument("--window", type=float, default=5.0, help="mix-check edge window seconds")
     ap.add_argument("--device", default="cpu", help="cpu or cuda")
+    ap.add_argument("--bpm-range", default="78-155",
+                    help="BPM range for octave folding, e.g. 78-155 (default "
+                         "78-155, matching rekordbox)")
     args = ap.parse_args()
+
+    try:
+        lo, hi = (float(x) for x in args.bpm_range.split("-", 1))
+    except ValueError:
+        ap.error("--bpm-range must look like 78-155")
+    if lo >= hi:
+        ap.error("--bpm-range low end must be below high end")
 
     folder = Path(args.folder)
     files = sorted(folder.glob("*.mp3"))  # top level only
@@ -365,7 +376,7 @@ def main():
             print("    (transcription failed - report will show no speech)")
 
         try:
-            verdict, conf, info = analyze(f, args.window)
+            verdict, conf, info = analyze(f, args.window, (lo, hi))
         except Exception:
             import traceback; traceback.print_exc()
             verdict, conf, info = "failed", "", {}

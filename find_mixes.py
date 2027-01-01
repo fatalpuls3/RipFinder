@@ -13,8 +13,9 @@ tempo and don't add extra events. Blends do:
 
   * onset burst    - two tracks playing at once = more onsets than usual
   * tempo shift    - a non-beat-matched blend changes tempo near the edge
-                     (measured with the onset envelope and a beat-grid fit,
-                     so octave errors and quiet tails don't fake a shift)
+                     (measured with the onset envelope, a beat-grid fit and a
+                     rekordbox-style BPM range fold, so octave errors and
+                     quiet tails don't fake a shift)
   * harmonic shift - chord content at the edge differs from the track's body
                      (a different key/track bleeding in; not every blend
                      shifts key, but when it does it's strong evidence)
@@ -31,6 +32,7 @@ Verdicts are rule-based, not a flat total:
 Usage:
     python find_mixes.py "E:/DLMusic/1Go Through"
     python find_mixes.py "E:/DLMusic/1Go Through" --window 8
+    python find_mixes.py "E:/DLMusic/1Go Through" --bpm-range 90-160
 """
 import argparse
 import traceback
@@ -45,9 +47,9 @@ RAMP_WIN = 3.0     # seconds used for the energy-ramp check
 STILL_WIN = 1.5    # seconds used for the "still at full energy" check
 BURST_RATIO = 1.8  # edge onset density must be 1.8x the track's median
 TEMPO_SHIFT = 0.04 # local tempo must differ 4% from global
-TEMPO_WIN = 12.0   # seconds of audio used for each edge's local tempo check
-CHUNK_SEC = 30.0   # chunk length for the global-tempo octave sanity check
-OCTAVE_TOL = 0.20  # whole-file tempo may differ from the chunk median by 20%
+TEMPO_WIN = 12.0    # seconds of audio used for each edge's local tempo check
+DEFAULT_BPM_RANGE = (78.0, 155.0)  # rekordbox-style range: estimates outside
+                                   # it get folded one octave back into it
 STILL_RATIO = 0.8  # edge energy >= 80% of median counts as "no fade"
 RAMP_SLOPE = 0.15  # normalized energy slope per second for a ramp
 HARMONIC_SIM = 0.75 # edge-vs-body chroma similarity below this = harmonic shift
@@ -83,7 +85,27 @@ def track_tempo(y, sr, onsets, t0, t1):
     return tempo
 
 
-def analyze(path, window=5.0):
+def fold_to_range(tempo, lo, hi):
+    """Rekordbox/Engine DJ style BPM range folding. Beat trackers routinely
+    return half (or double) tempo on drum-heavy tracks; DJ tools offer a BPM
+    range setting so the analysis knows what tempo family it is looking for.
+    If the measured tempo falls outside the range, shift it one octave (x2 or
+    /2) into it - only one direction can ever land inside the range, so the
+    correction is unambiguous. Estimates that cannot fold into the range are
+    returned unchanged."""
+    if tempo <= 0:
+        return tempo
+    if tempo < lo:
+        doubled = tempo * 2
+        return doubled if doubled <= hi else tempo
+    if tempo > hi:
+        halved = tempo / 2
+        return halved if halved >= lo else tempo
+    return tempo
+
+
+def analyze(path, window=5.0, bpm_range=DEFAULT_BPM_RANGE):
+    lo, hi = bpm_range
     y, sr = librosa.load(str(path), sr=22050, mono=True)
     dur = len(y) / sr
     if dur < window * 2 + 6:
@@ -96,20 +118,10 @@ def analyze(path, window=5.0):
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
     chroma_times = librosa.times_like(chroma, sr=sr)
 
-    # global tempo: envelope-aware beat tracking with a beat-grid refinement.
-    # On tracks with a long quiet intro beat_track can still lock onto the
-    # wrong octave, so the whole-file estimate is sanity-checked against the
-    # median of 30-second chunks and pulled back when they disagree badly.
-    gtempo = track_tempo(y, sr, onsets, 0.0, dur) or 0.0
-    if gtempo > 0 and dur >= 2 * CHUNK_SEC:
-        chunks = [(t0, track_tempo(y, sr, onsets, t0, t0 + CHUNK_SEC))
-                  for t0 in np.arange(0.0, max(0.0, dur - CHUNK_SEC) + 1, CHUNK_SEC)]
-        vals = [c for _, c in chunks if c]
-        if vals:
-            med = float(np.median(vals))
-            if abs(gtempo - med) / med > OCTAVE_TOL:
-                best_t0 = min(chunks, key=lambda p: abs((p[1] or 0.0) - med))[0]
-                gtempo = track_tempo(y, sr, onsets, best_t0, best_t0 + CHUNK_SEC) or med
+    # global tempo: envelope-aware beat tracking with a beat-grid refinement,
+    # folded into the user's BPM range so half/double-tempo estimates land
+    # where DJ software would put them (69.8 -> 139.6, not a fake 2x shift)
+    gtempo = fold_to_range(track_tempo(y, sr, onsets, 0.0, dur) or 0.0, lo, hi)
 
     # onset density per 1-second bin -> track-wide median (robust baseline)
     edges = np.arange(0, dur + 1, 1.0)
@@ -148,6 +160,8 @@ def analyze(path, window=5.0):
         t_mask = (times >= ts0) & (times < ts1)
         t_rms = float(np.mean(rms[t_mask])) if t_mask.any() else 0.0
         lt = track_tempo(y, sr, onsets, ts0, ts1) if t_rms >= 0.5 * median_rms else None
+        if lt:
+            lt = fold_to_range(lt, lo, hi)
         if lt and gtempo > 0 and abs(lt - gtempo) / gtempo >= TEMPO_SHIFT:
             ev.append((f"tempo shift at {edge} edge ({lt:.1f} vs {gtempo:.1f} bpm "
                        f"- different track bleeding in)", 3))
@@ -226,7 +240,17 @@ def main():
     ap.add_argument("folder")
     ap.add_argument("--window", type=float, default=5.0,
                     help="edge analysis window in seconds (default 5)")
+    ap.add_argument("--bpm-range", default="78-155",
+                    help="BPM range for octave folding, e.g. 78-155 (default "
+                         "78-155, matching rekordbox)")
     args = ap.parse_args()
+
+    try:
+        lo, hi = (float(x) for x in args.bpm_range.split("-", 1))
+    except ValueError:
+        ap.error("--bpm-range must look like 78-155")
+    if lo >= hi:
+        ap.error("--bpm-range low end must be below high end")
 
     files = sorted(Path(args.folder).glob("*.mp3"))  # top level only
     print(f"Found {len(files)} mp3 files")
@@ -239,7 +263,7 @@ def main():
         for i, f in enumerate(files, 1):
             print(f"[{i}/{len(files)}] {f.name}")
             try:
-                verdict, conf, info = analyze(f, args.window)
+                verdict, conf, info = analyze(f, args.window, (lo, hi))
             except Exception:
                 traceback.print_exc()
                 out.write(f"{f.name}\n    (failed to analyze)\n\n")
